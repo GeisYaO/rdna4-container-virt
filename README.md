@@ -1,5 +1,12 @@
 # rdna4-container-virt
 
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Platform](https://img.shields.io/badge/platform-RDNA4%20gfx1201-ED1C24?logo=amd&logoColor=white)
+![ROCm](https://img.shields.io/badge/ROCm-7.2-orange)
+![Backend](https://img.shields.io/badge/compute-hipBLASLt-yellowgreen)
+![Kubernetes](https://img.shields.io/badge/k8s-ready-326CE5?logo=kubernetes&logoColor=white)
+![Status](https://img.shields.io/badge/status-hardware--validated-brightgreen)
+
 **Driver-enforced multi-tenant GPU isolation for consumer/workstation AMD RDNA4
 (gfx1201: Radeon RX 9070 XT / Pro R9700), runnable on Kubernetes.**
 
