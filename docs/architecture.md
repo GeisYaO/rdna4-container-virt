@@ -60,6 +60,25 @@ exports a `hipMalloc` buffer (`hipMemGetHandleForAddressRange`,
 same physical VRAM. Per-tenant VRAM then drops from full-model to ~KV-cache only.
 See [`../tenant_examples/dmabuf_share/`](../tenant_examples/dmabuf_share/).
 
+## Operational constraint: stagger tenant launches
+
+On gfx1201, **3 or more processes creating their GPU queues at the same instant**
+race the MES queue scheduler and trigger a gfxhub page fault (with
+`amdgpu.gpu_recovery=0` this is an unrecoverable soft-hang; with `=1` it
+MODE1-resets and recovers). This is **independent of the isolation patches** —
+it reproduces with plain unmasked HIP processes too, and disappears entirely when
+queue creation is serialized.
+
+Verified matrix (RX 9070 XT): 2 concurrent (masked or not) = clean; 3 concurrent
+simultaneous = fault; 3 concurrent **staggered ~1s apart** = clean, with their
+execution still overlapping and each confined to its CU partition.
+
+→ The control plane must **serialize tenant launch** (queue creation), not their
+execution. The orchestrator holds a launch lock + `LAUNCH_STAGGER_S` gap; Docker
+container startup is naturally staggered. Concurrent steady-state execution of
+many tenants is fine. (A kernel-side global lock around MES `map_queues` would
+root-fix it; the userspace stagger is sufficient and matches production.)
+
 ## Trust model
 
 - **Isolation, not adversarial security.** VRAM and CU limits are hard and

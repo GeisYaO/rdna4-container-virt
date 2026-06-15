@@ -35,9 +35,13 @@ if [ "${1:-}" = "--tenants" ]; then
   SET_POLICY="$ROOT/control_plane/set_policy" PORT=8080 python3 orchestrator/orchestrator.py &
   ORCH=$!; sleep 1
   trap 'kill $ORCH 2>/dev/null || true' EXIT
+  # Stagger launches: 3+ tenants creating GPU queues at the SAME instant races the
+  # MES (gfx1201) -> page fault. The orchestrator serializes launches; we also
+  # space the requests here. Concurrent *execution* afterwards is fine.
   for cu in 0-15 16-31 32-47; do
     curl -s -XPOST localhost:8080/spawn \
       -d "{\"image\":\"rdna4ct/hipblaslt-tenant\",\"vram_mb\":2048,\"cu\":\"$cu\",\"cmd\":[\"./hipblaslt_tenant\",\"4096\",\"4096\",\"4096\",\"100\"]}" ; echo
+    sleep 1.5
   done
   echo "--- /metrics ---"; curl -s localhost:8080/metrics
   echo "--- /tenants ---"; curl -s localhost:8080/tenants

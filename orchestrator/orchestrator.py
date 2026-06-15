@@ -24,6 +24,13 @@ GPU_ID     = os.environ.get("GPU_ID", "")          # "" = auto-detect in set_pol
 _lock = threading.Lock()
 _tenants = {}     # id -> {container, pid, vram_mb, cu, image, started}
 
+# gfx1201/MES races if 3+ tenants create their GPU queues at the SAME instant
+# (concurrent KFD queue creation -> MES map_queues race -> gfxhub page fault).
+# Serializing tenant *launch* (queue creation) fixes it; concurrent *execution*
+# is fine. We hold a launch lock and enforce a minimum gap between launches.
+_launch_lock = threading.Lock()
+LAUNCH_STAGGER_S = float(os.environ.get("LAUNCH_STAGGER_S", "1.5"))
+
 def _cu_count(cu):
     if not cu: return None
     a, b = cu.split("-"); return int(b) - int(a) + 1
@@ -34,14 +41,18 @@ def spawn(image, vram_mb, cu, cmd):
            "--device=/dev/kfd", "--device=/dev/dri",
            "--security-opt", "seccomp=unconfined", "--group-add", "video", image]
     if cmd: run += cmd if isinstance(cmd, list) else ["sh", "-c", cmd]
-    cid = subprocess.check_output(run).decode().strip()
-    pid = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Pid}}", cid]).decode().strip()
 
-    args = [SET_POLICY, "--pid", pid, "--lock"]
-    if vram_mb: args += ["--vram-mb", str(vram_mb)]
-    if cu:      args += ["--cu", cu]
-    if GPU_ID:  args += ["--gpu", GPU_ID]
-    subprocess.check_call(args)
+    # Serialize launch so tenants don't create GPU queues simultaneously (MES race).
+    with _launch_lock:
+        cid = subprocess.check_output(run).decode().strip()
+        pid = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Pid}}", cid]).decode().strip()
+
+        args = [SET_POLICY, "--pid", pid, "--lock"]
+        if vram_mb: args += ["--vram-mb", str(vram_mb)]
+        if cu:      args += ["--cu", cu]
+        if GPU_ID:  args += ["--gpu", GPU_ID]
+        subprocess.check_call(args)
+        time.sleep(LAUNCH_STAGGER_S)   # let this tenant's queues map before the next launch
 
     with _lock:
         _tenants[tid] = {"container": cid[:12], "pid": int(pid), "vram_mb": vram_mb,
