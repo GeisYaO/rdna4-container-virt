@@ -1,0 +1,11 @@
+# build artifacts
+control_plane/set_policy
+isolation_tests/hip_cap_test
+isolation_tests/hip_cu_test
+tenant_examples/hip_kernel/saxpy_tenant
+tenant_examples/hipblaslt_gemm/hipblaslt_tenant
+tenant_examples/dmabuf_share/dmabuf_share_hip
+tenant_examples/python/pyhipblaslt/*.so
+tenant_examples/python/pyhipblaslt/build/
+**/__pycache__/
+*.o

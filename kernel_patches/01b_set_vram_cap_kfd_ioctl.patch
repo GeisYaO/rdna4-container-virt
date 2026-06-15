@@ -1,0 +1,55 @@
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_priv.h.pre_poc47_1_20260524_093211	2026-05-24 09:32:11.935634559 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_priv.h	2026-05-24 09:32:48.776424259 -0900
+@@ -903,6 +903,15 @@
+ 	 */
+ 	atomic64_t vram_cap;
+ 
++	/*
++	 * Phase H POC 4.7.1 — sysfs read for vram_cap, symmetry with vram_<gpu_id>.
++	 * Exposes the cap value at /sys/class/kfd/kfd/proc/<pid>/vram_cap_<gpu_id>
++	 * so observability tools (Prometheus exporter, debugger) can read it
++	 * without re-implementing the ioctl from the user side.
++	 */
++	struct attribute attr_vram_cap;
++	char vram_cap_filename[MAX_SYSFS_FILENAME_LEN];
++
+ 	/* SDMA activity tracking */
+ 	uint64_t sdma_past_activity_counter;
+ 	struct attribute attr_sdma;
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_process.c.pre_poc47_1_20260524_093211	2026-05-24 09:32:11.936416747 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_process.c	2026-05-24 09:33:53.853426312 -0900
+@@ -334,7 +334,12 @@
+ {
+ 	if (strcmp(attr->name, "pasid") == 0)
+ 		return snprintf(buffer, PAGE_SIZE, "%d\n", 0);
+-	else if (strncmp(attr->name, "vram_", 5) == 0) {
++	else if (strncmp(attr->name, "vram_cap_", 9) == 0) {
++		/* Phase H POC 4.7.1 — must come BEFORE "vram_" prefix match. */
++		struct kfd_process_device *pdd = container_of(attr, struct kfd_process_device,
++							      attr_vram_cap);
++		return snprintf(buffer, PAGE_SIZE, "%llu\n", atomic64_read(&pdd->vram_cap));
++	} else if (strncmp(attr->name, "vram_", 5) == 0) {
+ 		struct kfd_process_device *pdd = container_of(attr, struct kfd_process_device,
+ 							      attr_vram);
+ 		return snprintf(buffer, PAGE_SIZE, "%llu\n", atomic64_read(&pdd->vram_usage));
+@@ -655,6 +660,12 @@
+ 		kfd_sysfs_create_file(p->kobj, &pdd->attr_vram,
+ 				      pdd->vram_filename);
+ 
++		/* Phase H POC 4.7.1 — vram_cap_<gpu_id> read for observability */
++		snprintf(pdd->vram_cap_filename, MAX_SYSFS_FILENAME_LEN,
++			 "vram_cap_%u", pdd->dev->id);
++		kfd_sysfs_create_file(p->kobj, &pdd->attr_vram_cap,
++				      pdd->vram_cap_filename);
++
+ 		snprintf(pdd->sdma_filename, MAX_SYSFS_FILENAME_LEN, "sdma_%u",
+ 			 pdd->dev->id);
+ 		kfd_sysfs_create_file(p->kobj, &pdd->attr_sdma,
+@@ -1127,6 +1138,7 @@
+ 		pdd = p->pdds[i];
+ 
+ 		sysfs_remove_file(p->kobj, &pdd->attr_vram);
++		sysfs_remove_file(p->kobj, &pdd->attr_vram_cap); /* POC 4.7.1 */
+ 		sysfs_remove_file(p->kobj, &pdd->attr_sdma);
+ 
+ 		sysfs_remove_file(pdd->kobj_stats, &pdd->attr_evict);

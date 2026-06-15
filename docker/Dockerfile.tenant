@@ -1,0 +1,16 @@
+# Base tenant image: ROCm + the demo tenants (hipBLASLt GEMM, custom HIP kernel,
+# dma-buf share). Build the binaries, run any of them as the container command.
+# Isolation is enforced by the host's patched KFD driver — nothing here opts in.
+#
+# Build: docker build -f docker/Dockerfile.tenant -t rdna4ct/hipblaslt-tenant .
+FROM rocm/dev-ubuntu-24.04:7.2.1
+WORKDIR /app
+COPY tenant_examples/hipblaslt_gemm/ /app/hipblaslt_gemm/
+COPY tenant_examples/hip_kernel/     /app/hip_kernel/
+COPY tenant_examples/dmabuf_share/   /app/dmabuf_share/
+RUN make -C /app/hipblaslt_gemm && make -C /app/hip_kernel && make -C /app/dmabuf_share && \
+    cp /app/hipblaslt_gemm/hipblaslt_tenant /app/hip_kernel/saxpy_tenant \
+       /app/dmabuf_share/dmabuf_share_hip /usr/local/bin/ && \
+    ln -s /usr/local/bin/hipblaslt_tenant /app/hipblaslt_tenant
+ENTRYPOINT []
+CMD ["./hipblaslt_tenant","4096","4096","4096","100"]

@@ -1,0 +1,34 @@
+# Phase H.3 (create-time CU confinement) — apply the tenant's policy CU partition to
+# EVERY freshly-created queue, not only queues that call set_cu_mask. HIP/ROCr create
+# default all-CU queues and never call set_cu_mask, so reactive intersection alone
+# leaves them unconfined. This closes that gap (effective = all_CUs & policy = policy).
+# Apply AFTER 03_set_tenant_policy.patch:  patch -p1 < 04_create_queue_cu_confine.patch
+#
+--- a/amd/amdkfd/kfd_chardev.c
++++ b/amd/amdkfd/kfd_chardev.c
+@@ -387,6 +387,25 @@
+ 
+ 	args->queue_id = queue_id;
+ 
++	/*
++	 * Phase H.3 (create-time CU confinement) — apply the tenant's policy CU
++	 * partition to EVERY freshly-created queue, not only queues that call
++	 * set_cu_mask. HIP/ROCr create default all-CU queues and never call
++	 * set_cu_mask, so the reactive set_cu_mask intersection alone leaves
++	 * them unconfined. effective = (all CUs) & policy = policy.
++	 */
++	if (pdd->policy_cu_words) {
++		struct mqd_update_info minfo = {0};
++
++		minfo.cu_mask.count = pdd->policy_cu_words * 32;
++		minfo.cu_mask.ptr = kmemdup(pdd->policy_cu_mask,
++				pdd->policy_cu_words * sizeof(uint32_t), GFP_KERNEL);
++		if (minfo.cu_mask.ptr) {
++			pqm_update_mqd(&p->pqm, queue_id, &minfo);
++			kfree(minfo.cu_mask.ptr);
++		}
++	}
++
+ 
+ 	/* Return gpu_id as doorbell offset for mmap usage */
+ 	args->doorbell_offset = KFD_MMAP_TYPE_DOORBELL;

@@ -1,0 +1,154 @@
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_chardev.c.pre_poc47_20260524_065201	2026-05-24 06:52:01.246273370 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_chardev.c	2026-05-24 06:55:04.074328109 -0900
+@@ -1048,6 +1048,32 @@
+ 	return 0;
+ }
+ 
++/*
++ * Phase H POC 4.7 — set/clear the per-process VRAM hard cap for `gpu_id`.
++ *
++ * vram_cap_bytes == 0 disables enforcement (default).
++ * vram_cap_bytes != 0 takes effect immediately for *future* ALLOC_MEMORY_OF_GPU
++ * calls on this gpu_id. Existing resident allocations are not retroactively
++ * trimmed; the caller is expected to set the cap before issuing large
++ * allocations.
++ *
++ * This is intentionally an inexpensive ioctl (one atomic store). Enforcement
++ * lives inside kfd_ioctl_alloc_memory_of_gpu so the slow path remains
++ * unchanged for processes that never touch the cap.
++ */
++static int kfd_ioctl_set_vram_cap(struct file *filep,
++				  struct kfd_process *p, void *data)
++{
++	struct kfd_ioctl_set_vram_cap_args *args = data;
++	struct kfd_process_device *pdd = kfd_lock_pdd_by_id(p, args->gpu_id);
++
++	if (!pdd)
++		return -EINVAL;
++	atomic64_set(&pdd->vram_cap, args->vram_cap_bytes);
++	kfd_unlock_pdd(pdd);
++	return 0;
++}
++
+ static int kfd_ioctl_alloc_memory_of_gpu(struct file *filep,
+ 					struct kfd_process *p, void *data)
+ {
+@@ -1178,6 +1204,35 @@
+ 		}
+ 	}
+ 
++	/*
++	 * Phase H POC 4.7 — per-process VRAM hard cap enforcement.
++	 *
++	 * Only applies to VRAM-backed allocations (not GTT/USERPTR/DOORBELL/MMIO).
++	 * Read of cap and usage is not strictly atomic vs concurrent allocs in the
++	 * same process, but worst-case overshoot is bounded by in-flight requests
++	 * which the userspace orchestrator already serializes. Good enough for the
++	 * "per-tenant noisy-neighbor" defense; this is not a security boundary.
++	 */
++	if (flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) {
++		uint64_t cap = atomic64_read(&pdd->vram_cap);
++
++		if (cap) {
++			uint64_t reserved = args->size;
++
++			if (flags & KFD_IOC_ALLOC_MEM_FLAGS_AQL_QUEUE_MEM)
++				reserved >>= 1;
++			reserved = PAGE_ALIGN(reserved);
++			if (atomic64_read(&pdd->vram_usage) + reserved > cap) {
++				pr_debug("VRAM cap hit on gpu_id=0x%x: usage=%lld + req=%llu > cap=%llu\n",
++					 args->gpu_id,
++					 atomic64_read(&pdd->vram_usage),
++					 reserved, cap);
++				err = -ENOMEM;
++				goto err_unlock;
++			}
++		}
++	}
++
+ 	err = amdgpu_amdkfd_gpuvm_alloc_memory_of_gpu(
+ 		dev->adev, args->va_addr, args->size,
+ 		pdd->drm_priv, (struct kgd_mem **) &mem, &offset,
+@@ -3784,6 +3839,10 @@
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_AVAILABLE_MEMORY,
+ 			kfd_ioctl_get_available_memory, 0),
+ 
++	/* Phase H POC 4.7 — per-process VRAM hard cap */
++	AMDKFD_IOCTL_DEF(AMDKFD_IOC_SET_VRAM_CAP,
++			kfd_ioctl_set_vram_cap, 0),
++
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_EXPORT_DMABUF,
+ 				kfd_ioctl_export_dmabuf, 0),
+ 
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/include/uapi/linux/kfd_ioctl.h.pre_poc47_20260524_065201	2026-05-24 06:52:01.243673691 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/include/uapi/linux/kfd_ioctl.h	2026-05-24 06:53:09.074944622 -0900
+@@ -1203,6 +1203,28 @@
+ 	__u32 capabilities_mask;
+ };
+ 
++/*
++ * Phase H POC 4.7 — per-process VRAM hard cap.
++ *
++ * Sets an upper bound on KFD ALLOC_MEMORY_OF_GPU VRAM allocations issued by
++ * this process on `gpu_id`. The cap counts bytes against
++ * `kfd_process_device.vram_usage`. A request that would push usage past the
++ * cap fails with -ENOMEM before reaching amdgpu_amdkfd_gpuvm_alloc_memory_of_gpu.
++ *
++ * vram_cap_bytes == 0 disables the cap (default, identical to legacy behavior).
++ * vram_cap_bytes != 0 enforces the cap atomically against future allocations;
++ * already-resident allocations are NOT affected (so callers must set the cap
++ * before issuing large allocations).
++ *
++ * Not upstream — out-of-tree DKMS extension for software multi-tenant GPU
++ * partitioning on consumer RDNA cards.
++ */
++struct kfd_ioctl_set_vram_cap_args {
++	__u64 vram_cap_bytes;  /* IN: 0 = unlimited */
++	__u32 gpu_id;          /* IN: target GPU (kfd renderer id) */
++	__u32 pad;
++};
++
+ /* Queue information */
+ struct kfd_queue_snapshot_entry {
+ 	__u64 exception_status;
+@@ -1952,8 +1974,12 @@
+ #define AMDKFD_IOC_DBG_TRAP			\
+ 		AMDKFD_IOWR(0x26, struct kfd_ioctl_dbg_trap_args)
+ 
++/* Phase H POC 4.7 — per-process VRAM hard cap (out-of-tree DKMS extension) */
++#define AMDKFD_IOC_SET_VRAM_CAP			\
++		AMDKFD_IOWR(0x27, struct kfd_ioctl_set_vram_cap_args)
++
+ #define AMDKFD_COMMAND_START		0x01
+-#define AMDKFD_COMMAND_END		0x27
++#define AMDKFD_COMMAND_END		0x28
+ 
+ /* non-upstream ioctls */
+ #define AMDKFD_IOC_IPC_IMPORT_HANDLE                                    \
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_priv.h.pre_poc47_20260524_065201	2026-05-24 06:52:01.244473497 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_priv.h	2026-05-24 06:53:20.853882506 -0900
+@@ -895,6 +895,14 @@
+ 	struct attribute attr_vram;
+ 	char vram_filename[MAX_SYSFS_FILENAME_LEN];
+ 
++	/*
++	 * Phase H POC 4.7 — per-process VRAM hard cap, in bytes.
++	 * 0 = unlimited (default). Set via AMDKFD_IOC_SET_VRAM_CAP. Checked
++	 * against vram_usage on every KFD_IOC_ALLOC_MEM_FLAGS_VRAM allocation
++	 * in kfd_ioctl_alloc_memory_of_gpu before reaching the gpuvm path.
++	 */
++	atomic64_t vram_cap;
++
+ 	/* SDMA activity tracking */
+ 	uint64_t sdma_past_activity_counter;
+ 	struct attribute attr_sdma;
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_process.c.pre_poc47_20260524_065201	2026-05-24 06:52:01.245335914 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_process.c	2026-05-24 06:53:49.463730606 -0900
+@@ -1717,6 +1717,7 @@
+ 	pdd->already_dequeued = false;
+ 	pdd->runtime_inuse = false;
+ 	atomic64_set(&pdd->vram_usage, 0);
++	atomic64_set(&pdd->vram_cap, 0);  /* Phase H POC 4.7 — 0 = unlimited */
+ 	pdd->sdma_past_activity_counter = 0;
+ 	pdd->user_gpu_id = dev->id;
+ 	atomic64_set(&pdd->evict_duration_counter, 0);

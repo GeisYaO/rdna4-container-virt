@@ -1,0 +1,107 @@
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/include/uapi/linux/kfd_ioctl.h.pre_poc48_20260524_084622	2026-05-24 08:46:22.069074161 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/include/uapi/linux/kfd_ioctl.h	2026-05-24 08:46:51.928856173 -0900
+@@ -1225,6 +1225,30 @@
+ 	__u32 pad;
+ };
+ 
++/*
++ * Phase H POC 4.8 — evict caller's own KFD queues on `gpu_id`.
++ *
++ * Wraps the existing in-kernel kfd_evict_process_device(pdd) routine and
++ * exposes it as a userspace primitive. The eviction is per-process per-GPU:
++ * all compute/SDMA queues belonging to the calling process on that GPU are
++ * unmapped from the HW scheduler (MES on RDNA4); other processes on the
++ * same GPU are unaffected.
++ *
++ * Eviction is NOT permanent — the kernel restore worker may bring queues
++ * back later if memory pressure permits. Treat this as "stop my own GPU
++ * work for now"; for "kill this tenant" semantics the orchestrator should
++ * also signal the process or close the fd.
++ *
++ * Use case: cooperative fault isolation. Owner detects bad behavior over
++ * the orchestration socket, asks tenant to self-evict; meanwhile owner +
++ * other tenants keep running because the kernel's MES path is per-queue,
++ * not per-card.
++ */
++struct kfd_ioctl_evict_process_queues_args {
++	__u32 gpu_id;  /* IN: target GPU (kfd renderer id) */
++	__u32 pad;
++};
++
+ /* Queue information */
+ struct kfd_queue_snapshot_entry {
+ 	__u64 exception_status;
+@@ -1978,8 +2002,12 @@
+ #define AMDKFD_IOC_SET_VRAM_CAP			\
+ 		AMDKFD_IOWR(0x27, struct kfd_ioctl_set_vram_cap_args)
+ 
++/* Phase H POC 4.8 — self-evict caller's queues on gpu_id (out-of-tree) */
++#define AMDKFD_IOC_EVICT_PROCESS_QUEUES		\
++		AMDKFD_IOWR(0x28, struct kfd_ioctl_evict_process_queues_args)
++
+ #define AMDKFD_COMMAND_START		0x01
+-#define AMDKFD_COMMAND_END		0x28
++#define AMDKFD_COMMAND_END		0x29
+ 
+ /* non-upstream ioctls */
+ #define AMDKFD_IOC_IPC_IMPORT_HANDLE                                    \
+--- /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_chardev.c.pre_poc48_20260524_084622	2026-05-24 08:46:22.069859504 -0900
++++ /usr/src/amdgpu-6.16.13-2303411.24.04/amd/amdkfd/kfd_chardev.c	2026-05-24 08:47:24.809514177 -0900
+@@ -1074,6 +1074,46 @@
+ 	return 0;
+ }
+ 
++/*
++ * Phase H POC 4.8 — evict the caller's own queues on `gpu_id`.
++ *
++ * Thin wrapper around the existing kernel routine kfd_evict_process_device(),
++ * which calls dqm->ops.evict_process_queues() on the pdd. On RDNA4 (MES
++ * path), the MES scheduler unmaps each queue in qpd->queues_list and
++ * decrements active counts; other processes' queues on the same dqm/MES
++ * are untouched.
++ *
++ * This is per-process per-GPU: only queues owned by `p` on `gpu_id` are
++ * evicted. Other tenants on the same physical GPU keep running.
++ *
++ * Why expose this: a tenant in a software multi-tenant setup may want to
++ * stop its own GPU work in response to an orchestrator signal (e.g., owner
++ * detected misbehavior) without exiting the process. The orchestrator sees
++ * via /sys/class/kfd/.../vram_<gpu_id> that the tenant has stopped growing,
++ * and via the existing event mechanism can verify queue absence.
++ *
++ * Restoration: the kernel's normal eviction-restore worker may map the
++ * queues back later. For permanent termination, the caller should also
++ * tear down its KFD state (close fd / exit process).
++ */
++static int kfd_ioctl_evict_process_queues(struct file *filep,
++					  struct kfd_process *p, void *data)
++{
++	struct kfd_ioctl_evict_process_queues_args *args = data;
++	struct kfd_process_device *pdd;
++	int ret;
++
++	mutex_lock(&p->mutex);
++	pdd = kfd_process_device_data_by_id(p, args->gpu_id);
++	if (!pdd) {
++		mutex_unlock(&p->mutex);
++		return -EINVAL;
++	}
++	ret = kfd_evict_process_device(pdd);
++	mutex_unlock(&p->mutex);
++	return ret;
++}
++
+ static int kfd_ioctl_alloc_memory_of_gpu(struct file *filep,
+ 					struct kfd_process *p, void *data)
+ {
+@@ -3843,6 +3883,10 @@
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_SET_VRAM_CAP,
+ 			kfd_ioctl_set_vram_cap, 0),
+ 
++	/* Phase H POC 4.8 — self-evict caller's queues on gpu_id */
++	AMDKFD_IOCTL_DEF(AMDKFD_IOC_EVICT_PROCESS_QUEUES,
++			kfd_ioctl_evict_process_queues, 0),
++
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_EXPORT_DMABUF,
+ 				kfd_ioctl_export_dmabuf, 0),
+ 

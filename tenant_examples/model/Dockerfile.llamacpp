@@ -1,0 +1,28 @@
+# A model-serving tenant: llama.cpp built with ROCm/hipBLAS for RDNA4 (gfx1201).
+#
+# This is "run a real model inside an isolated tenant". The container gets the
+# GPU via /dev/kfd + /dev/dri; whatever VRAM/CU policy the control plane pinned
+# on the container's PID is enforced by the patched KFD driver — the model
+# server cannot exceed it. No GPU passthrough virtualization, no MIG — one
+# physical card, many confined tenants.
+#
+# Build: docker build -f Dockerfile.llamacpp -t rdna4ct/llamacpp-tenant .
+FROM rocm/dev-ubuntu-24.04:7.2.1
+
+ARG GFX=gfx1201
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git cmake build-essential libcurl4-openssl-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp /opt/llama.cpp && \
+    cd /opt/llama.cpp && \
+    HIPCXX=/opt/rocm/bin/hipcc cmake -S . -B build \
+        -DGGML_HIP=ON -DAMDGPU_TARGETS=${GFX} -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build build --config Release -j8 && \
+    cp build/bin/llama-cli build/bin/llama-bench /usr/local/bin/ 2>/dev/null || \
+    cp build/bin/main build/bin/llama-bench /usr/local/bin/ 2>/dev/null || true
+
+# mount your GGUF model at /models and pass --model on `docker run`
+VOLUME /models
+ENTRYPOINT ["/usr/local/bin/llama-cli"]
+CMD ["--help"]

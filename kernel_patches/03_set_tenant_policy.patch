@@ -1,0 +1,231 @@
+# Phase H.3 — driver-enforced per-tenant resource policy (privileged control plane)
+# Adds AMDKFD_IOC_SET_TENANT_POLICY: a CAP_SYS_ADMIN control plane sets {VRAM cap,
+# CU partition, priority ceiling} FOR a target tenant PID; the tenant cannot relax it.
+# Default-off: with no policy set, behaviour is byte-identical to stock.
+# Apply from DKMS source root:  patch -p1 < 03_set_tenant_policy.patch
+#
+--- a/include/uapi/linux/kfd_ioctl.h
++++ b/include/uapi/linux/kfd_ioctl.h
+@@ -1226,6 +1226,26 @@
+ };
+ 
+ /*
++ * Phase H.3 — driver-enforced per-tenant resource policy (privileged).
++ *
++ * Set BY a control plane (CAP_SYS_ADMIN) FOR a target tenant identified by
++ * PID. The tenant cannot relax these via its own set_vram_cap / set_cu_mask /
++ * queue_priority. Each dimension is independently optional (sentinel = "no
++ * policy"). Out-of-tree DKMS extension; default-off (no policy set => behavior
++ * identical to stock).
++ */
++struct kfd_ioctl_set_tenant_policy_args {
++	__u64 cu_mask_ptr;      /* IN: ptr to __u32[] allowed-CU bitmap; 0 = no CU policy   */
++	__u64 vram_cap_bytes;   /* IN: VRAM hard cap; 0 = no VRAM policy (unlimited)         */
++	__u32 target_pid;       /* IN: tenant PID (global/init ns)                           */
++	__u32 gpu_id;           /* IN: target GPU (kfd renderer id)                          */
++	__u32 num_cu_mask;      /* IN: CU bitmap bit count (multiple of 32); 0 = no CU policy*/
++	__u8  prio_max;         /* IN: max queue priority 0..15; 0xFF = no priority policy   */
++	__u8  lock;             /* IN: 1 = tenant self-config clamped to policy (can't relax)*/
++	__u16 pad;
++};
++
++/*
+  * Phase H POC 4.8 — evict caller's own KFD queues on `gpu_id`.
+  *
+  * Wraps the existing in-kernel kfd_evict_process_device(pdd) routine and
+@@ -2006,8 +2026,12 @@
+ #define AMDKFD_IOC_EVICT_PROCESS_QUEUES		\
+ 		AMDKFD_IOWR(0x28, struct kfd_ioctl_evict_process_queues_args)
+ 
++/* Phase H.3 — privileged per-tenant resource policy (out-of-tree DKMS) */
++#define AMDKFD_IOC_SET_TENANT_POLICY		\
++		AMDKFD_IOWR(0x29, struct kfd_ioctl_set_tenant_policy_args)
++
+ #define AMDKFD_COMMAND_START		0x01
+-#define AMDKFD_COMMAND_END		0x29
++#define AMDKFD_COMMAND_END		0x2A
+ 
+ /* non-upstream ioctls */
+ #define AMDKFD_IOC_IPC_IMPORT_HANDLE                                    \
+--- a/amd/amdkfd/kfd_priv.h
++++ b/amd/amdkfd/kfd_priv.h
+@@ -912,6 +912,17 @@
+ 	struct attribute attr_vram_cap;
+ 	char vram_cap_filename[MAX_SYSFS_FILENAME_LEN];
+ 
++	/*
++	 * Phase H.3 — driver-enforced per-tenant policy. Set only by the
++	 * privileged AMDKFD_IOC_SET_TENANT_POLICY ioctl. Defaults (zero / 0xFF)
++	 * = no policy => stock behavior. The tenant's own set_vram_cap /
++	 * set_cu_mask / queue_priority are intersected/clamped against these.
++	 */
++	uint32_t policy_cu_mask[32];  /* allowed-CU bitmap (<=1024 bits)                  */
++	uint32_t policy_cu_words;     /* valid words in policy_cu_mask; 0 = no CU policy  */
++	uint8_t  policy_prio_max;     /* max queue priority; 0xFF = no policy             */
++	uint8_t  policy_locked;       /* 1 = tenant set_* clamped to policy (can't relax) */
++
+ 	/* SDMA activity tracking */
+ 	uint64_t sdma_past_activity_counter;
+ 	struct attribute attr_sdma;
+--- a/amd/amdkfd/kfd_chardev.c
++++ b/amd/amdkfd/kfd_chardev.c
+@@ -345,6 +345,11 @@
+ 		goto err_bind_process;
+ 	}
+ 
++	/* Phase H.3 — clamp initial queue priority to policy ceiling. */
++	if (pdd->policy_prio_max != 0xFF &&
++	    q_properties.priority > pdd->policy_prio_max)
++		q_properties.priority = pdd->policy_prio_max;
++
+ 	if (q_properties.type == KFD_QUEUE_TYPE_SDMA_BY_ENG_ID) {
+ 		int max_sdma_eng_id = kfd_get_num_sdma_engines(dev) +
+ 				      kfd_get_num_xgmi_sdma_engines(dev) - 1;
+@@ -483,6 +488,22 @@
+ 	properties.pm4_target_xcc = (args->queue_percentage >> 8) & 0xFF;
+ 	properties.priority = args->queue_priority;
+ 
++	/*
++	 * Phase H.3 — clamp queue priority to the tenant's policy ceiling.
++	 * This closes the set_qos/UPDATE_QUEUE escape (a tenant can't raise its
++	 * own priority above policy). Single-GPU tenant: first pdd with a policy.
++	 */
++	{
++		uint32_t pi;
++
++		for (pi = 0; pi < p->n_pdds; pi++) {
++			uint8_t cap = p->pdds[pi]->policy_prio_max;
++
++			if (cap != 0xFF && properties.priority > cap)
++				properties.priority = cap;
++		}
++	}
++
+ 	pr_debug("Updating queue id %d for process pid %d\n",
+ 			args->queue_id, p->lead_thread->pid);
+ 
+@@ -533,6 +554,27 @@
+ 		return PTR_ERR(minfo.cu_mask.ptr);
+ 	}
+ 
++	/*
++	 * Phase H.3 — confine the requested CU mask to the tenant's policy
++	 * partition: effective = requested & policy_cu_mask. Single-GPU tenant:
++	 * the first pdd carrying a policy wins. No policy => unchanged.
++	 */
++	{
++		uint32_t pi, wj, nwords = minfo.cu_mask.count / 32;
++
++		for (pi = 0; pi < p->n_pdds; pi++) {
++			struct kfd_process_device *ppdd = p->pdds[pi];
++
++			if (!ppdd->policy_cu_words)
++				continue;
++			for (wj = 0; wj < nwords; wj++)
++				((uint32_t *)minfo.cu_mask.ptr)[wj] &=
++					(wj < ppdd->policy_cu_words) ?
++						ppdd->policy_cu_mask[wj] : 0u;
++			break;
++		}
++	}
++
+ 	mutex_lock(&p->mutex);
+ 
+ 	retval = pqm_update_mqd(&p->pqm, args->queue_id, &minfo);
+@@ -1069,12 +1111,85 @@
+ 
+ 	if (!pdd)
+ 		return -EINVAL;
++	/*
++	 * Phase H.3 — under a locked policy the tenant may only tighten its own
++	 * cap, never remove (0) or raise it above the policy cap.
++	 */
++	if (pdd->policy_locked) {
++		uint64_t cur = atomic64_read(&pdd->vram_cap);
++
++		if (args->vram_cap_bytes == 0 ||
++		    (cur && args->vram_cap_bytes > cur)) {
++			kfd_unlock_pdd(pdd);
++			return -EPERM;
++		}
++	}
+ 	atomic64_set(&pdd->vram_cap, args->vram_cap_bytes);
+ 	kfd_unlock_pdd(pdd);
+ 	return 0;
+ }
+ 
+ /*
++ * Phase H.3 — privileged control plane sets per-tenant resource policy for a
++ * TARGET process (by PID). Caller must hold CAP_SYS_ADMIN. Enforcement lives in
++ * set_cu_mask / create_queue / update_queue / alloc / set_vram_cap so the fast
++ * paths stay unchanged when no policy is set (default-off).
++ */
++static int kfd_ioctl_set_tenant_policy(struct file *filep,
++				       struct kfd_process *p, void *data)
++{
++	struct kfd_ioctl_set_tenant_policy_args *args = data;
++	struct kfd_process_device *pdd;
++	struct kfd_process *target;
++	struct pid *pid;
++	int ret = 0;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	pid = find_get_pid(args->target_pid);
++	if (!pid)
++		return -ESRCH;
++	target = kfd_lookup_process_by_pid(pid);
++	put_pid(pid);
++	if (!target)
++		return -ESRCH;
++
++	mutex_lock(&target->mutex);
++	pdd = kfd_process_device_data_by_id(target, args->gpu_id);
++	if (!pdd) {
++		ret = -EINVAL;
++		goto out;
++	}
++
++	atomic64_set(&pdd->vram_cap, args->vram_cap_bytes);
++	pdd->policy_prio_max = args->prio_max;
++	pdd->policy_locked   = args->lock ? 1 : 0;
++
++	if (args->num_cu_mask && args->cu_mask_ptr) {
++		uint32_t words = min_t(uint32_t, args->num_cu_mask / 32, 32u);
++
++		if (copy_from_user(pdd->policy_cu_mask,
++				   (void __user *)(uintptr_t)args->cu_mask_ptr,
++				   words * sizeof(uint32_t))) {
++			ret = -EFAULT;
++			goto out;
++		}
++		pdd->policy_cu_words = words;
++	} else {
++		pdd->policy_cu_words = 0;
++	}
++
++	pr_debug("kfd H.3 tenant policy pid=%u gpu=0x%x cap=%llu cu_words=%u prio_max=%u lock=%u\n",
++		 args->target_pid, args->gpu_id, args->vram_cap_bytes,
++		 pdd->policy_cu_words, pdd->policy_prio_max, pdd->policy_locked);
++out:
++	mutex_unlock(&target->mutex);
++	kfd_unref_process(target);
++	return ret;
++}
++
++/*
+  * Phase H POC 4.8 — evict the caller's own queues on `gpu_id`.
+  *
+  * Thin wrapper around the existing kernel routine kfd_evict_process_device(),
+@@ -3887,6 +4002,10 @@
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_EVICT_PROCESS_QUEUES,
+ 			kfd_ioctl_evict_process_queues, 0),
+ 
++	/* Phase H.3 — privileged per-tenant resource policy (CAP_SYS_ADMIN) */
++	AMDKFD_IOCTL_DEF(AMDKFD_IOC_SET_TENANT_POLICY,
++			kfd_ioctl_set_tenant_policy, 0),
++
+ 	AMDKFD_IOCTL_DEF(AMDKFD_IOC_EXPORT_DMABUF,
+ 				kfd_ioctl_export_dmabuf, 0),
+ 

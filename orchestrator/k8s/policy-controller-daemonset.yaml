@@ -1,0 +1,40 @@
+# Privileged policy controller — one per GPU node. Watches pods on its node that
+# carry rdna4ct.io/* annotations, resolves each pod container's host PID via the
+# CRI, and applies the kernel-enforced tenant policy with control_plane/set_policy.
+#
+# This is the Kubernetes equivalent of the host orchestrator's set_policy call.
+# It needs to be privileged (CAP_SYS_ADMIN) and to see /dev/kfd + the host PID ns.
+#
+# NOTE: a production deployment would pair this with a device plugin that
+# advertises CU as a schedulable resource (amd.com/gpu-cu) so the scheduler packs
+# tenants by CU budget. This annotation-driven controller is the minimal working
+# enforcement path; scheduling integration is additive.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: rdna4ct-policy-controller
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels: { app: rdna4ct-policy-controller }
+  template:
+    metadata:
+      labels: { app: rdna4ct-policy-controller }
+    spec:
+      hostPID: true                       # resolve tenant container host PIDs
+      nodeSelector:
+        rdna4ct.io/gpu: "gfx1201"         # label your RDNA4 nodes
+      containers:
+        - name: controller
+          image: rdna4ct/policy-controller
+          securityContext:
+            privileged: true              # CAP_SYS_ADMIN for SET_TENANT_POLICY
+          env:
+            - { name: SET_POLICY, value: /usr/local/bin/set_policy }
+          volumeMounts:
+            - { name: kfd, mountPath: /dev/kfd }
+            - { name: dri, mountPath: /dev/dri }
+      volumes:
+        - { name: kfd, hostPath: { path: /dev/kfd } }
+        - { name: dri, hostPath: { path: /dev/dri } }
+      serviceAccountName: rdna4ct-policy-controller   # RBAC: get/list/watch pods on this node

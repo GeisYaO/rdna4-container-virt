@@ -1,0 +1,28 @@
+# Example tenant pod. The per-tenant GPU policy is expressed as annotations; the
+# privileged policy-controller DaemonSet (policy-controller-daemonset.yaml) reads
+# them after the pod starts and pins the kernel-enforced limits on the pod's
+# container PID. The container itself is an unmodified ROCm workload.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gemm-tenant-a
+  annotations:
+    rdna4ct.io/vram-mb: "4096"      # hard VRAM cap (driver-enforced)
+    rdna4ct.io/cu: "0-31"           # compute-unit partition (first half of a 64-CU card)
+spec:
+  restartPolicy: Never
+  containers:
+    - name: tenant
+      image: rdna4ct/hipblaslt-tenant         # any ROCm image; isolation is below the runtime
+      command: ["./hipblaslt_tenant", "4096", "4096", "4096", "200"]
+      resources:
+        limits:
+          amd.com/gpu: "1"          # shared via the device plugin; CU/VRAM split via annotations
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      volumeMounts:
+        - { name: kfd, mountPath: /dev/kfd }
+        - { name: dri, mountPath: /dev/dri }
+  volumes:
+    - { name: kfd, hostPath: { path: /dev/kfd } }
+    - { name: dri, hostPath: { path: /dev/dri } }
