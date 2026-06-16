@@ -1,0 +1,87 @@
+# Phase H — move the VRAM-cap + tenant-policy fields to the END of
+# struct kfd_process_device (they were added mid-struct by patches 01b/03).
+# An incremental DKMS build that links some .o compiled against the old
+# struct with some against the new one would otherwise shift every stock
+# field after the addition -> pdd corruption -> intermittent GPU page faults.
+# Appending at the end keeps stock field offsets stable. Apply LAST.
+#   patch -p1 < 05_move_pdd_fields_to_struct_end.patch
+#
+--- a/amd/amdkfd/kfd_priv.h
++++ b/amd/amdkfd/kfd_priv.h
+@@ -895,34 +895,6 @@
+ 	struct attribute attr_vram;
+ 	char vram_filename[MAX_SYSFS_FILENAME_LEN];
+ 
+-	/*
+-	 * Phase H POC 4.7 — per-process VRAM hard cap, in bytes.
+-	 * 0 = unlimited (default). Set via AMDKFD_IOC_SET_VRAM_CAP. Checked
+-	 * against vram_usage on every KFD_IOC_ALLOC_MEM_FLAGS_VRAM allocation
+-	 * in kfd_ioctl_alloc_memory_of_gpu before reaching the gpuvm path.
+-	 */
+-	atomic64_t vram_cap;
+-
+-	/*
+-	 * Phase H POC 4.7.1 — sysfs read for vram_cap, symmetry with vram_<gpu_id>.
+-	 * Exposes the cap value at /sys/class/kfd/kfd/proc/<pid>/vram_cap_<gpu_id>
+-	 * so observability tools (Prometheus exporter, debugger) can read it
+-	 * without re-implementing the ioctl from the user side.
+-	 */
+-	struct attribute attr_vram_cap;
+-	char vram_cap_filename[MAX_SYSFS_FILENAME_LEN];
+-
+-	/*
+-	 * Phase H.3 — driver-enforced per-tenant policy. Set only by the
+-	 * privileged AMDKFD_IOC_SET_TENANT_POLICY ioctl. Defaults (zero / 0xFF)
+-	 * = no policy => stock behavior. The tenant's own set_vram_cap /
+-	 * set_cu_mask / queue_priority are intersected/clamped against these.
+-	 */
+-	uint32_t policy_cu_mask[32];  /* allowed-CU bitmap (<=1024 bits)                  */
+-	uint32_t policy_cu_words;     /* valid words in policy_cu_mask; 0 = no CU policy  */
+-	uint8_t  policy_prio_max;     /* max queue priority; 0xFF = no policy             */
+-	uint8_t  policy_locked;       /* 1 = tenant set_* clamped to policy (can't relax) */
+-
+ 	/* SDMA activity tracking */
+ 	uint64_t sdma_past_activity_counter;
+ 	struct attribute attr_sdma;
+@@ -1005,6 +977,41 @@
+ 	u32 pasid;
+ 	/* Indicates this process has requested PTL stay disabled */
+ 	bool ptl_disable_req;
++
++	/*
++	 * Phase H POC 4.7 / H.3 — VRAM cap + per-tenant policy fields, APPENDED AT
++	 * STRUCT END (not mid-struct). Out-of-tree patches must never insert fields
++	 * in the middle: a stale/incremental DKMS build mixing old+new .o would
++	 * shift every following stock field offset -> pdd corruption -> page faults.
++	 * All default to zero / 0xFF (policy_prio_max) => no policy => stock behavior.
++	 */
++	/*
++	 * Phase H POC 4.7 — per-process VRAM hard cap, in bytes.
++	 * 0 = unlimited (default). Set via AMDKFD_IOC_SET_VRAM_CAP. Checked
++	 * against vram_usage on every KFD_IOC_ALLOC_MEM_FLAGS_VRAM allocation
++	 * in kfd_ioctl_alloc_memory_of_gpu before reaching the gpuvm path.
++	 */
++	atomic64_t vram_cap;
++
++	/*
++	 * Phase H POC 4.7.1 — sysfs read for vram_cap, symmetry with vram_<gpu_id>.
++	 * Exposes the cap value at /sys/class/kfd/kfd/proc/<pid>/vram_cap_<gpu_id>
++	 * so observability tools (Prometheus exporter, debugger) can read it
++	 * without re-implementing the ioctl from the user side.
++	 */
++	struct attribute attr_vram_cap;
++	char vram_cap_filename[MAX_SYSFS_FILENAME_LEN];
++
++	/*
++	 * Phase H.3 — driver-enforced per-tenant policy. Set only by the
++	 * privileged AMDKFD_IOC_SET_TENANT_POLICY ioctl. Defaults (zero / 0xFF)
++	 * = no policy => stock behavior. The tenant's own set_vram_cap /
++	 * set_cu_mask / queue_priority are intersected/clamped against these.
++	 */
++	uint32_t policy_cu_mask[32];  /* allowed-CU bitmap (<=1024 bits)                  */
++	uint32_t policy_cu_words;     /* valid words in policy_cu_mask; 0 = no CU policy  */
++	uint8_t  policy_prio_max;     /* max queue priority; 0xFF = no policy             */
++	uint8_t  policy_locked;       /* 1 = tenant set_* clamped to policy (can't relax) */
+ };
+ 
+ #define qpd_to_pdd(x) container_of(x, struct kfd_process_device, qpd)

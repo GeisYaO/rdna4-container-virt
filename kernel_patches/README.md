@@ -15,6 +15,7 @@ byte-for-byte like stock `amdgpu`.
 | 02 | `02_evict_process_queues.patch` | `AMDKFD_IOC_EVICT_PROCESS_QUEUES` (control-plane preemption) | `kfd_chardev.c`, `kfd_ioctl.h` |
 | 03 | `03_set_tenant_policy.patch` | `AMDKFD_IOC_SET_TENANT_POLICY` — control plane sets `{vram_cap, cu_mask, prio_max}` **for a target PID**; tenant self-config is clamped to it | `kfd_ioctl.h`, `kfd_priv.h`, `kfd_chardev.c` |
 | 04 | `04_create_queue_cu_confine.patch` | apply the CU policy at **queue-create** time, so runtimes that never call `set_cu_mask` (HIP/ROCr default to all-CU) are still confined | `kfd_chardev.c` |
+| 05 | `05_move_pdd_fields_to_struct_end.patch` | move the fields 01b/03 added into the **middle** of `struct kfd_process_device` to the **end**, so an incremental build can't shift stock field offsets (see "Build hygiene" below). Apply last. | `kfd_priv.h` |
 
 > Patch 04 is the one that makes CU isolation work against the **vendor stack**.
 > Without it, only runtimes that *voluntarily* call `set_cu_mask` get confined —

@@ -25,7 +25,8 @@ echo "Kernel      : $KREL"
 STAMP=$(date +%Y%m%d_%H%M%S)
 for p in 01_set_vram_cap_amdgpu.patch 01b_set_vram_cap_kfd_ioctl.patch \
          02_evict_process_queues.patch 03_set_tenant_policy.patch \
-         04_create_queue_cu_confine.patch; do
+         04_create_queue_cu_confine.patch \
+         05_move_pdd_fields_to_struct_end.patch; do
   echo "=== applying $p ==="
   # dry-run first; skip if already applied (idempotent re-runs)
   if patch -p1 -d "$SRC" --dry-run --silent -R < "$HERE/$p" >/dev/null 2>&1; then
