@@ -91,8 +91,11 @@ int main(int argc, char** argv){
   printf("[hipblaslt-tenant] correctness: C[0..3]=%.0f,%.0f,%.0f,%.0f  expect K=%d  max_err=%.1f\n",
          hC[0],hC[1],hC[2],hC[3], K, maxerr);
 
+  // TENANT_SLEEP_MS>0 makes a "light"/latency-bound tenant: sync + sleep between
+  // matmuls so the GPU is mostly idle (vs back-to-back compute-saturating).
+  long sleep_ms = getenv("TENANT_SLEEP_MS") ? atol(getenv("TENANT_SLEEP_MS")) : 0;
   auto t0=std::chrono::high_resolution_clock::now();
-  for(int i=0;i<iters;i++) run();
+  for(int i=0;i<iters;i++){ run(); if(sleep_ms){ hipDeviceSynchronize(); usleep(sleep_ms*1000); } }
   CK(hipDeviceSynchronize());
   double s=std::chrono::duration<double>(std::chrono::high_resolution_clock::now()-t0).count();
   double tflops = 2.0*M*N*K*iters/s/1e12;

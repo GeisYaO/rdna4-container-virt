@@ -53,16 +53,28 @@ slow model-load gives the policy time to land.
 - **2 GEMM tenants**: each confined to its half-partition (~25 TFLOPS each under
   shared power), clean.
 
-## Known limit: ~3 concurrent *compute-saturating* tenants per card
+## Known limit: it's compute-saturation, not tenant count
 
-Four hipBLASLt tenants each saturating their 16-CU partition trips a gfx1201
-**MES/firmware** fault (CPC page fault → reset) — the same class as the open
-upstream RDNA4 MES issues (e.g. dual-R9700 TP=2 deadlocks). It is **not** our
-isolation code (it reproduces with 4 plain GEMM tenants and is unfixable in
-userspace — closed MES firmware). Practical guidance: **2–3 heavy
-compute-bound tenants per card**; light / latency-bound tenants (inference
-decode) pack denser (the dma-buf weight-sharing demo ran 4 inference containers).
-Report the minimal repro upstream; don't oversell 4× heavy on one consumer card.
+A tight back-to-back characterization on one card (each tenant pinned to 16 CUs,
+counting GPU resets):
+
+| concurrent tenants | workload | result |
+|---|---|---|
+| 3 | compute-saturating hipBLASLt 4096³ | ✅ clean (each confined) |
+| **4** | **compute-saturating** hipBLASLt 4096³ | ❌ fault (×3) |
+| **4** | **light** (same GEMM, idle between matmuls) | ✅ clean (×2) |
+
+So the wall is **~3 concurrent *compute-saturating* contexts**, **not** the
+number of tenants: 4 *light / latency-bound* tenants coexist fine; 4 *saturating*
+tenants trip a gfx1201 **MES/firmware** fault (CPC page fault → reset). It's not
+our isolation code (reproduces with plain GEMM, no policy involved) and isn't
+fixable in userspace (closed MES firmware) — it's the same class as the open
+upstream RDNA4 MES issues (e.g. dual-R9700 TP=2 deadlocks).
+
+Practical guidance: **2–3 heavy compute-bound tenants per card; many more
+light / inference-decode tenants** (matches the first article's 4 inference
+containers). Report the minimal repro upstream; don't oversell 4× heavy
+sustained compute on one consumer card.
 
 ## Kubernetes (`k8s/`)
 
