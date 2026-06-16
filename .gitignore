@@ -9,3 +9,4 @@ tenant_examples/python/pyhipblaslt/*.so
 tenant_examples/python/pyhipblaslt/build/
 **/__pycache__/
 *.o
+isolation_tests/crash_tenant

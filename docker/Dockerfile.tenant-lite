@@ -8,3 +8,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY tenant_examples/hipblaslt_gemm/hipblaslt_tenant /usr/local/bin/
 COPY tenant_examples/hip_kernel/saxpy_tenant         /usr/local/bin/
 COPY tenant_examples/dmabuf_share/dmabuf_share_hip   /usr/local/bin/
+COPY isolation_tests/crash_tenant /usr/local/bin/
