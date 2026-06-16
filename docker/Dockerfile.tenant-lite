@@ -1,0 +1,10 @@
+# Lightweight tenant image: ubuntu + ROCm *runtime* deps + the demo binaries.
+# ROCm itself is bind-mounted at run time (-v /opt/rocm-7.2.1:/opt/rocm-7.2.1),
+# so the image stays small and there is no multi-GB rocm base pull.
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libelf1 libnuma1 libdrm2 libdrm-amdgpu1 libgomp1 libpci3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY tenant_examples/hipblaslt_gemm/hipblaslt_tenant /usr/local/bin/
+COPY tenant_examples/hip_kernel/saxpy_tenant         /usr/local/bin/
+COPY tenant_examples/dmabuf_share/dmabuf_share_hip   /usr/local/bin/

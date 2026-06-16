@@ -16,6 +16,18 @@
 
 #define CK(x) do{ auto e=(x); if(e!=hipSuccess){printf("HIP err %d (%s) @%d\n",(int)e,hipGetErrorString(e),__LINE__);return 1;} }while(0)
 
+// Startup barrier (see hipblaslt_tenant.cpp): after hipSetDevice, before any
+// kernel — touch <dir>/ready, block on <dir>/go, so the control plane pins the
+// CU policy before the compute queue is created. No-op without TENANT_BARRIER_DIR.
+static void tenant_barrier(){
+  const char* dir = getenv("TENANT_BARRIER_DIR");
+  if(!dir) return;
+  char ready[600], go[600];
+  snprintf(ready,sizeof ready,"%s/ready",dir); snprintf(go,sizeof go,"%s/go",dir);
+  FILE* f=fopen(ready,"w"); if(f) fclose(f);
+  for(int i=0;i<1500 && access(go,F_OK)!=0;i++) usleep(20000);
+}
+
 // A tenant's own kernel: a long fused-multiply-add chain over y = a*x + y.
 // The inner loop makes it compute-bound, so it also visibly responds to a CU
 // partition policy (half the CUs ~= half the throughput).
@@ -34,6 +46,7 @@ int main(int argc, char** argv){
   if(dev<0 && nd>0) dev=0;
   if(dev<0){ printf("no GPU\n"); return 1; }
   hipSetDevice(dev);
+  tenant_barrier();   // let the control plane pin our CU policy before the first kernel
   hipDeviceProp_t p; hipGetDeviceProperties(&p,dev);
   printf("[saxpy-tenant] pid=%d device=%s  (running MY hand-written HIP kernel)\n",
          getpid(), p.gcnArchName);

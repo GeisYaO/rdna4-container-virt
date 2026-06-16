@@ -19,9 +19,24 @@
 #include <vector>
 #include <cstring>
 #include <chrono>
+#include <unistd.h>
 
 #define CK(x) do{ auto e=(x); if(e!=hipSuccess){printf("HIP err %d @ %d\n",(int)e,__LINE__);return 1;} }while(0)
 #define LK(x) do{ auto s=(x); if(s!=HIPBLAS_STATUS_SUCCESS){printf("hipBLASLt err %d @ %d\n",(int)s,__LINE__);return 1;} }while(0)
+
+// Startup barrier for orchestrated tenants. Call AFTER hipSetDevice (so the
+// kfd_process exists and the control plane's SET_TENANT_POLICY can find this PID)
+// but BEFORE any compute kernel (so the CU policy lands before the compute queue
+// is created and thus actually confines it). Touch <dir>/ready, block on <dir>/go.
+// No-op unless TENANT_BARRIER_DIR is set, so the binary still runs standalone.
+static void tenant_barrier(){
+  const char* dir = getenv("TENANT_BARRIER_DIR");
+  if(!dir) return;
+  char ready[600], go[600];
+  snprintf(ready,sizeof ready,"%s/ready",dir); snprintf(go,sizeof go,"%s/go",dir);
+  FILE* f=fopen(ready,"w"); if(f) fclose(f);
+  for(int i=0;i<1500 && access(go,F_OK)!=0;i++) usleep(20000);  // wait up to ~30s for go
+}
 
 int main(int argc, char** argv){
   int M = argc>1?atoi(argv[1]):4096;
@@ -35,6 +50,7 @@ int main(int argc, char** argv){
     if(strstr(p.gcnArchName,"gfx1201")){dev=i;break;} }
   if(dev<0){ printf("no gfx1201\n"); return 1; }
   hipSetDevice(dev);
+  tenant_barrier();   // let the control plane pin our CU policy before we make a compute queue
   printf("[hipblaslt-tenant] gfx1201  GEMM %dx%dx%d (bf16 NN, ones)\n", M, K, N);
 
   // ones in bf16 (1.0 = 0x3F80) / f32 output
