@@ -34,6 +34,26 @@ The patches are plain `patch -p1` unified diffs against the
 They were generated from, and verified to byte-identically reproduce, a
 deployed `amdgpu-dkms 6.16.13` build on kernel `6.17.0-35-generic`.
 
+## Build hygiene — always do a CLEAN rebuild after editing the patches
+
+Patches 01/03 add fields to `struct kfd_process_device`. If you ever rebuild
+**incrementally** and the build links some object files compiled against the old
+struct with others compiled against the new one, every stock field *after* the
+addition lands at the wrong offset in half the translation units → `pdd`
+corruption → **intermittent GPU page faults** (`gfxhub page fault` → `MES … REMOVE_QUEUE`
+→ reset) that look like a firmware bug but aren't. We hit exactly this: heavy
+single-process workloads (e.g. PyTorch TunableOp tuning) page-faulted until a
+clean rebuild made it vanish.
+
+Rules:
+- A fresh `patch -p1` followed by a **full** build is always safe.
+- After editing anything, force a clean rebuild — `apply_and_build.sh` deletes
+  every cached `*.o` under `/var/lib/dkms/amdgpu` before `dkms build` for exactly
+  this reason. Never trust `dkms install --force` to pick up source edits; it can
+  reinstall a stale prebuilt module.
+- Best practice for your own additions: **append new struct fields at the end**,
+  never insert mid-struct, so a stale object can't shift stock field offsets.
+
 ## Requirements / gotchas (learned the hard way)
 
 - **SecureBoot must be disabled** (unsigned out-of-tree module) — or sign it.

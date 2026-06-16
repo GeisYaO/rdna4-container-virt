@@ -39,8 +39,19 @@ done
 # IMPORTANT: build with bounded parallelism. The amdgpu module is huge; the
 # default `make -j$(nproc)` peaks well over 30 GB RAM and will OOM-freeze a
 # 32 GB box. -j8 is safe. (Set in dkms.conf MAKE, but force it here too.)
-echo "=== dkms remove/build/install (amdgpu/$VER) ==="
+#
+# CRITICAL — GUARANTEED-CLEAN BUILD. These patches add fields to
+# `struct kfd_process_device`. If an incremental build links some .o compiled
+# against the OLD struct with some against the NEW one, every field offset after
+# the addition is wrong in half the translation units -> pdd corruption ->
+# intermittent GPU page faults that are maddening to diagnose (we hit exactly
+# this: TunableOp/heavy workloads page-faulted until a clean rebuild fixed it).
+# We force a full recompile by deleting every cached object before building.
+# A fresh `patch -p1` + this clean build is always safe; the danger is ONLY
+# incremental rebuilds. See kernel_patches/README.md "Build hygiene".
+echo "=== dkms remove + NUKE cached objects + build/install (amdgpu/$VER) ==="
 dkms remove  -m amdgpu -v "$VER" -k "$KREL" 2>/dev/null || true
+find /var/lib/dkms/amdgpu -name '*.o' -delete 2>/dev/null || true
 MAKEFLAGS="-j8" dkms build  -m amdgpu -v "$VER" -k "$KREL"
 dkms install -m amdgpu -v "$VER" -k "$KREL" --force
 
